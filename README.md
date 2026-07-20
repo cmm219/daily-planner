@@ -15,6 +15,7 @@ Daily Planner is a local-first desktop planner for organizing daily work, custom
 - Add, remove, archive, and restore task rows with completion history.
 - Themeable terminal-style settings for colors, headers, fonts, and section labels.
 - Month-in-Review recap with stats, completed-task summaries, gratitude, lessons, and playback mode.
+- Copy or export the active planner tab as Markdown or plain text, with an optional save-location prompt.
 - Local JSON persistence with no account, sync service, or cloud dependency.
 - Optional `planner_edit.py` CLI for safe local automation against a chosen planner data file.
 
@@ -81,6 +82,7 @@ python .\daily_planner.py
 | `Ctrl+Z` | Undo |
 | `Ctrl+Y` | Redo |
 | `Ctrl+M` | Month in Review |
+| `Ctrl+E` | Copy or export the active planner tab |
 | `Enter` | New line within the current field |
 
 ## Development

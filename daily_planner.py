@@ -9,6 +9,7 @@ Hotkeys:
 - Ctrl+Backspace: Archive current row (moves to archive with completion tracking)
 - Ctrl+Z: Undo
 - Ctrl+Y: Redo
+- Ctrl+E: Export / copy the active planner tab
 - Enter: New line within field (multi-line)
 """
 
@@ -17,6 +18,7 @@ import asyncio
 import json
 import copy
 import colorsys
+import inspect
 import os
 import uuid
 from pathlib import Path
@@ -127,6 +129,7 @@ DEFAULT_SETTINGS = {
     "body_size": 13,
     "divider_size": 12,
     "header_bold": True,
+    "export_ask_where": True,
     "sections": _default_sections(),
 }
 
@@ -194,6 +197,116 @@ ALL_SECTIONS = [
     "top_priorities", "important", "low_priority", "one_win",
     "gratitude", "lesson", "tomorrow_top", "first_action"
 ]
+
+
+def ordered_section_keys(settings):
+    """Visible planner sections in display order, including user custom sections."""
+    sections = settings.get("sections", {}) if isinstance(settings, dict) else {}
+    keys = [key for key, _label in SECTION_DEFS]
+    keys += [key for key, meta in sections.items()
+             if key not in keys and isinstance(meta, dict) and meta.get("custom")]
+    return [key for key in keys
+            if sections.get(key, {}).get("enabled", True)]
+
+
+def section_label(settings, key):
+    sections = settings.get("sections", {}) if isinstance(settings, dict) else {}
+    meta = sections.get(key) if isinstance(sections.get(key), dict) else None
+    if meta and meta.get("label"):
+        return meta["label"]
+    return SECTION_DEFAULT_LABELS.get(key, key)
+
+
+def _document_rows(data, key):
+    rows = []
+    for item in data.get(key, []):
+        if isinstance(item, dict):
+            text = str(item.get("text", "")).strip()
+            if text:
+                rows.append((text, bool(item.get("done", False))))
+        else:
+            text = str(item).strip()
+            if text:
+                rows.append((text, False))
+    return rows
+
+
+def _safe_export_name(name):
+    cleaned = "".join(c if c.isalnum() or c in ("-", "_") else "-" for c in str(name).strip())
+    cleaned = "-".join(part for part in cleaned.split("-") if part)
+    return cleaned or datetime.now().strftime("%Y-%m-%d")
+
+
+def format_planner_document(data, settings, tab_name, fmt="md"):
+    """Render the active planner tab as Markdown or plain text."""
+    fmt = (fmt or "md").lower()
+    is_md = fmt == "md"
+    title = str(tab_name or data.get("lastUpdated") or "Daily Planner")
+    lines = [f"# Daily Planner - {title}" if is_md else f"Daily Planner - {title}", ""]
+
+    for key in ordered_section_keys(settings):
+        if key == "task_score":
+            score = str(data.get("task_score", "")).strip()
+            if score:
+                label = section_label(settings, key)
+                lines.extend([f"## {label}" if is_md else label, score, ""])
+            continue
+
+        rows = _document_rows(data, key)
+        if not rows:
+            continue
+        label = section_label(settings, key)
+        lines.append(f"## {label}" if is_md else label)
+        for text, done in rows:
+            if key in CHECKBOX_SECTIONS:
+                box = "x" if done else " "
+                lines.append(f"- [{box}] {text}" if is_md else f"[{box}] {text}")
+            else:
+                lines.append(f"- {text}")
+        lines.append("")
+
+    while lines and lines[-1] == "":
+        lines.pop()
+    return "\n".join(lines) + "\n"
+
+
+async def _maybe_await(value):
+    if inspect.isawaitable(value):
+        return await value
+    return value
+
+
+async def copy_text_to_system_clipboard(text, page=None):
+    """Copy text using the available app/OS clipboard surface."""
+    if page is not None:
+        try:
+            clipboard = getattr(page, "clipboard", None)
+            for method_name in ("set", "set_data", "set_text"):
+                method = getattr(clipboard, method_name, None)
+                if callable(method):
+                    await _maybe_await(method(text))
+                    return True
+        except Exception:
+            pass
+        try:
+            method = getattr(page, "set_clipboard", None)
+            if callable(method):
+                await _maybe_await(method(text))
+                return True
+        except Exception:
+            pass
+
+    try:
+        import tkinter as tk
+        root = tk.Tk()
+        root.withdraw()
+        root.clipboard_clear()
+        root.clipboard_append(text)
+        root.update()
+        root.destroy()
+        return True
+    except Exception:
+        return False
 
 
 def get_default_planner():
@@ -505,7 +618,7 @@ class DailyPlanner:
         self.page = page
         self.page.title = "Daily Planner"
         self.page.bgcolor = PRESETS["Dark"]["bg"]  # Default, updated after settings load
-        self.page.padding = 20
+        self.page.padding = ft.Padding(20, 20, 40, 20)
         self.page.window.width = 700
         self.page.window.height = 900
         _icon = os.path.join(os.path.dirname(os.path.abspath(__file__)), "planner_icon.ico")
@@ -695,6 +808,136 @@ class DailyPlanner:
         )
         self.page.show_dialog(sb)
 
+    def active_tab_name(self):
+        tab = self.get_active_tab()
+        return tab.get("name", "") if tab else datetime.now().strftime("%Y-%m-%d")
+
+    def active_document_text(self, fmt="md"):
+        return format_planner_document(self.data, self.settings, self.active_tab_name(), fmt)
+
+    def default_export_path(self, fmt="md"):
+        ext = "txt" if (fmt or "").lower() == "txt" else "md"
+        downloads = os.path.join(Path.home(), "Downloads")
+        folder = downloads if os.path.isdir(downloads) else os.path.dirname(os.path.abspath(DATA_FILE))
+        filename = f"daily-planner-{_safe_export_name(self.active_tab_name())}.{ext}"
+        return os.path.join(folder, filename)
+
+    async def copy_document_to_clipboard(self, fmt="md"):
+        text = self.active_document_text(fmt)
+        if await copy_text_to_system_clipboard(text, self.page):
+            self.show_snackbar("Copied planner document")
+            return text
+        self.show_snackbar("Copy unavailable; document is selectable")
+        return text
+
+    async def save_document_file(self, fmt="md"):
+        path = await self.choose_export_path(fmt) if self.settings.get("export_ask_where", True) else self.default_export_path(fmt)
+        if not path:
+            self.show_snackbar("Save cancelled")
+            return None
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(self.active_document_text(fmt))
+        self.show_snackbar(f"Saved {path}")
+        return path
+
+    async def choose_export_path(self, fmt="md"):
+        ext = "txt" if (fmt or "").lower() == "txt" else "md"
+        default_path = self.default_export_path(ext)
+        initial_dir = os.path.dirname(default_path)
+        default_name = os.path.basename(default_path)
+        try:
+            picker = getattr(self, "_export_file_picker", None)
+            if picker is None:
+                picker = ft.FilePicker()
+                self._export_file_picker = picker
+            if picker not in self.page.services:
+                self.page.services.append(picker)
+            path = await _maybe_await(picker.save_file(
+                dialog_title="Save planner document",
+                file_name=default_name,
+                initial_directory=initial_dir,
+                file_type=ft.FilePickerFileType.CUSTOM,
+                allowed_extensions=[ext],
+            ))
+            if path and not os.path.splitext(path)[1]:
+                path = f"{path}.{ext}"
+            return path
+        except Exception:
+            return default_path
+
+    def open_export_dialog(self, e=None):
+        """Show the active tab as a copyable/exportable document."""
+        state = {"fmt": "md"}
+        doc_field = ft.TextField(
+            value=self.active_document_text("md"),
+            multiline=True,
+            read_only=True,
+            min_lines=14,
+            max_lines=14,
+            expand=True,
+            border_color=self.theme["border"],
+            focused_border_color=self.theme["accent"],
+            bgcolor=self.theme["bg"],
+            color=self.theme["text"],
+            text_size=self.body_size,
+            text_style=ft.TextStyle(font_family=self.font_family),
+            content_padding=ft.Padding(10, 8, 10, 8),
+        )
+
+        def refresh(fmt):
+            state["fmt"] = fmt
+            doc_field.value = self.active_document_text(fmt)
+            md_btn.disabled = fmt == "md"
+            txt_btn.disabled = fmt == "txt"
+            self.page.update()
+
+        async def copy_doc(ev=None):
+            await self.copy_document_to_clipboard(state["fmt"])
+
+        async def save_doc(ev=None):
+            await self.save_document_file(state["fmt"])
+
+        md_btn = ft.TextButton("Markdown", on_click=lambda ev: refresh("md"),
+                               style=ft.ButtonStyle(color=self.theme["accent"]))
+        txt_btn = ft.TextButton("Text", on_click=lambda ev: refresh("txt"),
+                                style=ft.ButtonStyle(color=self.theme["accent"]))
+        md_btn.disabled = True
+
+        title = ft.Row([
+            ft.Icon(ft.Icons.DESCRIPTION, color=self.theme["accent"], size=18),
+            ft.Text("planner --document", size=14, color=self.theme["text"],
+                    font_family=self.font_family, weight=ft.FontWeight.BOLD),
+        ], spacing=8, vertical_alignment=ft.CrossAxisAlignment.CENTER)
+
+        dialog = ft.AlertDialog(
+            modal=True,
+            bgcolor=self.theme["panel"],
+            title=title,
+            content=ft.Container(
+                ft.Column([
+                    ft.Row([md_btn, txt_btn, ft.Container(expand=True),
+                            ft.Text(self.active_tab_name(), size=12, color=self.theme["text_dim"],
+                                    font_family=self.font_family)],
+                           spacing=4, vertical_alignment=ft.CrossAxisAlignment.CENTER),
+                    doc_field,
+                ], spacing=8, tight=True),
+                width=560,
+                height=400,
+            ),
+            actions=[
+                ft.TextButton("Close", on_click=lambda ev: self.page.pop_dialog(),
+                              style=ft.ButtonStyle(color=self.theme["text_dim"])),
+                ft.TextButton("Copy", on_click=copy_doc,
+                              style=ft.ButtonStyle(color=self.theme["accent"])),
+                ft.FilledButton("Save file", on_click=save_doc,
+                                style=ft.ButtonStyle(bgcolor=self.theme["accent"], color=self.theme["bg"])),
+            ],
+        )
+        self.page.show_dialog(dialog)
+
     def rebuild_ui(self):
         """Rebuild UI after changes"""
         self.page.controls.clear()
@@ -758,6 +1001,13 @@ class DailyPlanner:
             on_click=self.open_recap,
         )
 
+        export_btn = ft.IconButton(
+            icon=ft.Icons.DESCRIPTION,
+            icon_color=self.theme["text_dim"],
+            tooltip="Copy / export planner (Ctrl+E)",
+            on_click=self.open_export_dialog,
+        )
+
         # Settings (gear) button
         settings_btn = ft.IconButton(
             icon=ft.Icons.SETTINGS,
@@ -768,7 +1018,7 @@ class DailyPlanner:
 
         return ft.Container(
             content=ft.Row(
-                [ft.Row(tabs, spacing=2), ft.Row([theme_btn, recap_btn, settings_btn], spacing=0)],
+                [ft.Row(tabs, spacing=2), ft.Row([theme_btn, recap_btn, export_btn, settings_btn], spacing=0)],
                 alignment=ft.MainAxisAlignment.SPACE_BETWEEN,
             ),
             padding=ft.Padding(0, 0, 0, 10),
@@ -823,7 +1073,7 @@ class DailyPlanner:
         controls += [
             ft.Container(height=20),
             ft.Text(
-                "Ctrl+T: New tab | Ctrl+R: Rename | Ctrl+Enter: Add row | Ctrl+M: Recap | Ctrl+,: Settings",
+                "Ctrl+T: New tab | Ctrl+R: Rename | Ctrl+Enter: Add row | Ctrl+M: Recap | Ctrl+E: Export | Ctrl+,: Settings",
                 size=11,
                 color=self.theme["text_dim"],
                 font_family=self.font_family,
@@ -1179,7 +1429,7 @@ class DailyPlanner:
         self.page.show_dialog(picker)
 
     def _refresh_settings_subtabs(self):
-        names = ["Colors", "Headers / Bold", "Fonts", "Sections", "Presets"]
+        names = ["Colors", "Headers / Bold", "Fonts", "Sections", "Export", "Presets"]
         rows = []
         for name in names:
             active = name == self._settings_subtab
@@ -1211,6 +1461,8 @@ class DailyPlanner:
             self._settings_pane.content = self._settings_fonts_pane()
         elif sub == "Sections":
             self._settings_pane.content = self._settings_sections_pane()
+        elif sub == "Export":
+            self._settings_pane.content = self._settings_export_pane()
         else:
             self._settings_pane.content = self._settings_presets_pane()
 
@@ -1419,6 +1671,31 @@ class DailyPlanner:
                           style=ft.ButtonStyle(color=self.theme["text_dim"])),
         ], spacing=4))
         return ft.Column(rows, spacing=8, scroll=ft.ScrollMode.AUTO)
+
+    def _settings_export_pane(self):
+        draft = self._settings_draft
+
+        def on_prompt_change(e):
+            draft["export_ask_where"] = bool(e.control.value)
+
+        return ft.Column([
+            self._settings_label("EXPORT"),
+            ft.Row([
+                ft.Text("Ask where to save files", size=13, color=self.theme["text"],
+                        font_family=self.font_family, expand=True),
+                ft.Switch(
+                    value=draft.get("export_ask_where", True),
+                    active_color=self.theme["accent"],
+                    on_change=on_prompt_change,
+                ),
+            ], alignment=ft.MainAxisAlignment.SPACE_BETWEEN),
+            ft.Text(
+                "When off, Save file writes directly to Downloads.",
+                size=11,
+                color=self.theme["text_dim"],
+                font_family=self.font_family,
+            ),
+        ], spacing=10)
 
     def _settings_presets_pane(self):
         draft = self._settings_draft
@@ -2097,6 +2374,8 @@ class DailyPlanner:
             self.open_settings()
         elif e.ctrl and e.key.lower() == "m":
             self.open_recap()
+        elif e.ctrl and e.key.lower() == "e":
+            self.open_export_dialog()
 
 
 def main(page: ft.Page):
