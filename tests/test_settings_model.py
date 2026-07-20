@@ -63,6 +63,7 @@ def test_missing_settings_gets_defaults():
     s = dp.normalize_settings(data)
     assert s["preset"] == "Dark"
     assert s["font_family"] == "Consolas"
+    assert s["export_ask_where"] is True
     assert "settings" in data
 
 
@@ -73,6 +74,7 @@ def test_missing_top_level_keys_backfilled():
     assert s["header_size"] == dp.DEFAULT_SETTINGS["header_size"]
     assert s["body_size"] == dp.DEFAULT_SETTINGS["body_size"]
     assert s["header_bold"] == dp.DEFAULT_SETTINGS["header_bold"]
+    assert s["export_ask_where"] == dp.DEFAULT_SETTINGS["export_ask_where"]
 
 
 def test_missing_color_slots_backfilled():

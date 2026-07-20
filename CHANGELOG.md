@@ -15,6 +15,13 @@ Bump types:
 
 ## [Unreleased]
 
+## [0.4.0.0] - 2026-07-20
+
+### Added
+- Added a copy/export dialog for the active planner tab with Markdown and plain-text formats, clipboard support, save-location selection, and a `Ctrl+E` shortcut.
+- Added an Export settings pane that can save directly to Downloads or ask for a destination each time.
+- Added focused export, clipboard, file-picker, keyboard, and settings-persistence coverage, bringing the public suite to 115 tests.
+
 ### Changed
 - Prepared the project for public GitHub distribution with portable local data storage, public README/usage docs, screenshots, and a standard Python test workflow.
 - Moved default planner data storage out of any user-specific hardcoded path.

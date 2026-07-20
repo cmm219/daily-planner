@@ -44,6 +44,7 @@ class StubPage:
         self.scroll = None
         self.on_keyboard_event = None
         self.updates = 0
+        self.services = []
 
     def show_dialog(self, d):
         self.dialogs.append(d)
@@ -113,7 +114,7 @@ def test_open_settings_pushes_dialog(app):
 
 def test_every_subtab_pane_builds(app):
     app.open_settings()
-    for sub in ["Colors", "Headers / Bold", "Fonts", "Presets"]:
+    for sub in ["Colors", "Headers / Bold", "Fonts", "Export", "Presets"]:
         app._settings_select(sub)
         assert app._settings_subtab == sub
         assert app._settings_pane.content is not None
@@ -190,6 +191,21 @@ def test_font_family_change_persists(app):
     app._settings_save()
     on_disk = json.loads(open(app._qa_data_path, encoding="utf-8").read())
     assert on_disk["settings"]["font_family"] == "JetBrains Mono"
+
+
+def test_export_prompt_setting_persists(app):
+    app.open_settings()
+    app._settings_select("Export")
+    pane = app._settings_pane.content
+    sw = _find(pane, lambda c: isinstance(c, ft.Switch))
+    assert sw is not None
+
+    sw.on_change(FakeEvent(False))
+    assert app._settings_draft["export_ask_where"] is False
+    app._settings_save()
+
+    on_disk = json.loads(open(app._qa_data_path, encoding="utf-8").read())
+    assert on_disk["settings"]["export_ask_where"] is False
 
 
 def test_titlebar_dots_are_clickable(app):
